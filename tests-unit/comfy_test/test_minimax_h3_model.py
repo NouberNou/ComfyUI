@@ -4,7 +4,7 @@ import pytest
 import torch
 from torch import nn
 
-from comfy.ldm.minimax.model import MiniMaxH3Model, PackedLayout, time_shift_sigma
+from comfy.ldm.minimax.model import MiniMaxH3Model, PackedLayout, _schedule_guide, time_shift_sigma
 from comfy.model_sampling import CONST
 
 
@@ -113,3 +113,40 @@ def test_embed_and_pack_releases_intermediates(conditioning):
     assert torch.equal(slices["video"], outputs["video"])
     assert torch.equal(slices["audio"], outputs["audio"])
     assert torch.equal(slices["text"], context[0])
+
+
+def test_guide_noise_aug_only_noises_its_own_guide():
+    model = MiniMaxH3Model.__new__(MiniMaxH3Model)
+    nn.Module.__init__(model)
+    model.patch_size = (1, 2, 2)
+    guide_a, guide_b, ref = torch.randn(1, 2, 2, 4, 6), torch.randn(1, 2, 2, 4, 6), torch.randn(1, 2, 1, 4, 6)
+    audio_a = torch.randn(1, 3, 2, 3)
+
+    def payload(noise_aug=None):
+        kf_a = {"resolved_frame_index": 0, "latent": guide_a, "audio_latent": audio_a}
+        if noise_aug is not None:
+            kf_a["noise_aug"] = noise_aug
+        return {"keyframes": [kf_a, {"resolved_frame_index": 17, "latent": guide_b}],
+                "refs": [{"kind": "image", "latent_h": 4, "latent_w": 6}],
+                "cond_video_latents": [guide_a, guide_b, ref], "cond_audio_latents": [audio_a]}
+
+    clean, noised = model._cond_video_rows(payload(), "cpu"), model._cond_video_rows(payload(0.7), "cpu")
+    rows_a = guide_a.shape[2] * 6
+    assert not torch.equal(clean[:rows_a], noised[:rows_a])
+    assert torch.equal(clean[rows_a:], noised[rows_a:])
+    assert not torch.equal(model._cond_audio_rows(payload(), "cpu"), model._cond_audio_rows(payload(0.7), "cpu"))
+
+    p = payload(0.7)
+    layout = PackedLayout(4, 7, 4, 6, 9, keyframes=p["keyframes"], refs=p["refs"])
+    cond_starts = [a for a, _, kind in layout.segments if kind in ("cond", "cond_audio")]
+    assert layout.guide_rows == dict(zip(cond_starts, [0, 0, 1]))
+
+
+def test_guide_schedule_scales_noise_aug_over_progress():
+    kf = {"resolved_frame_index": 0, "noise_aug": 0.8, "schedule": [1.0, 1.0, 0.5, 0.0]}
+    assert _schedule_guide(kf, 0.2) == {"resolved_frame_index": 0, "noise_aug": 0.8}
+    assert _schedule_guide(kf, 0.5)["noise_aug"] == pytest.approx(0.6)
+    assert _schedule_guide(kf, 1.0)["noise_aug"] == 0.0
+    assert _schedule_guide({"resolved_frame_index": 0, "schedule": [1.0, 0.0]}, 0.0) == {"resolved_frame_index": 0}
+    assert _schedule_guide({"resolved_frame_index": 0, "schedule": [0.5]}, 0.3)["noise_aug"] == 0.5
+    assert "schedule" in kf

@@ -2367,6 +2367,7 @@ class MiniMaxH3(BaseModel):
         keyframes = []
         for kf in payload.get("keyframes") or []:
             f = kf["resolved_frame_index"]
+            noise = {k: kf[k] for k in ("noise_aug", "schedule") if k in kf}
             latent = kf.get("latent")
             if latent is not None:
                 # crop at the guide's 5-latent chunk starts so the clip keeps its 1,4,4,4,4 frame pattern; a chunk
@@ -2376,7 +2377,7 @@ class MiniMaxH3(BaseModel):
                 chunks = [g for g in range(0, vt, 5)
                           if f + guide_starts[g] < starts[last + 1] and f + guide_starts[min(g + 5, vt)] > starts[first]]
                 if chunks:
-                    keyframes.append({"resolved_frame_index": f + guide_starts[chunks[0]] - origin,
+                    keyframes.append({**noise, "resolved_frame_index": f + guide_starts[chunks[0]] - origin,
                                       "latent": latent[:, :, chunks[0]:chunks[-1] + 5]})
             audio = kf.get("audio_latent")
             if audio is not None:
@@ -2384,7 +2385,7 @@ class MiniMaxH3(BaseModel):
                 t = rescale * f
                 j0, j1 = max(0, math.ceil(a0 - t)), min(audio.shape[-1], math.ceil(a1 - t))
                 if j1 > j0:
-                    keyframes.append({"resolved_frame_index": (t + j0 - a0) / rescale, "audio_latent": audio[..., j0:j1]})
+                    keyframes.append({**noise, "resolved_frame_index": (t + j0 - a0) / rescale, "audio_latent": audio[..., j0:j1]})
         refs = []
         for blk in payload.get("refs") or []:
             # a reference video as long as the target, like the draft of an IC upscale, follows its timeline

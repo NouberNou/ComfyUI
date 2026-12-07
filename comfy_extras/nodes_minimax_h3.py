@@ -27,6 +27,7 @@ import node_helpers
 from comfy.ldm.minimax.model import FRAME_PER_TOKEN, FRAME_RESCALE
 from comfy.ldm.minimax.vae import IMAGENET_MEAN
 from comfy_api.latest import ComfyExtension, io
+from comfy_api.input import CurveInput
 from comfy_extras.nodes_model_merging import ModelMergeBlocks
 
 CANVAS_MULTIPLE = 32
@@ -200,12 +201,18 @@ class MiniMaxH3AddGuide(io.ComfyNode):
                                tooltip="Soundtrack to anchor starting at the same frame index, cropped to the video's remaining duration."),
                 io.Int.Input("frame_idx", default=0, min=-9999, max=9999,
                              tooltip="Frame index to anchor the image or the clip's first frame at. Negative values are counted from the end of the video."),
+                io.Float.Input("noise_aug", default=1.0, min=0.0, max=1.0, step=0.01,
+                               tooltip="How clean this guide is: 1.0 keeps the default, lower values mix in noise so the model treats it as a looser hint instead of frames to copy, 0 is pure noise."),
+                io.Curve.Input("noise_aug_schedule", default=[(0.0, 1.0), (1.0, 1.0)], advanced=True,
+                               tooltip="Scales noise_aug over sampling: x is the sampling progress from start to end, y = 1 keeps noise_aug and y = 0 is pure noise. Drawing it down late holds the guide early, then releases it."),
+                io.Boolean.Input("noise_aug_audio", default=True, advanced=True,
+                                 tooltip="Apply noise_aug and its schedule to the guide's audio too. Off keeps the audio guide clean."),
             ],
             outputs=[io.Conditioning.Output(display_name="positive")],
         )
 
     @classmethod
-    def execute(cls, positive, latent, frame_idx, vae=None, audio_vae=None, image=None, audio=None) -> io.NodeOutput:
+    def execute(cls, positive, latent, frame_idx, vae=None, audio_vae=None, image=None, audio=None, noise_aug=1.0, noise_aug_schedule=None, noise_aug_audio=True) -> io.NodeOutput:
         samples = latent["samples"]
         if not samples.is_nested or len(samples.tensors) != 2 or samples.tensors[0].ndim != 5 or samples.tensors[0].shape[1] != 24:
             raise ValueError("MiniMaxH3AddGuide expects a MiniMax H3 AV latent")
@@ -235,6 +242,14 @@ class MiniMaxH3AddGuide(io.ComfyNode):
                 guide_frames, frame_idx, frame_count))
 
         keyframe = {"resolved_frame_index": resolved_frame_index}
+        if noise_aug < 1.0:
+            keyframe["noise_aug"] = noise_aug
+        if noise_aug_schedule is not None:
+            schedule = CurveInput.from_raw(noise_aug_schedule).to_lut()
+            if (schedule != 1.0).any():
+                keyframe["schedule"] = schedule.tolist()
+        # a clean audio guide is its own keyframe at the same frame
+        audio_keyframe = keyframe if noise_aug_audio else {"resolved_frame_index": resolved_frame_index}
         if image is not None:
             frames = _resize(image[:guide_frames], width, height, "center")
             keyframe["latent"] = vae.encode(frames)
@@ -249,10 +264,13 @@ class MiniMaxH3AddGuide(io.ComfyNode):
                 raise ValueError("frame_idx {} is past the end of the video's audio track".format(frame_idx))
             if audio_rt > max_rt:
                 audio_latent = audio_latent[..., :max_rt].clone()
-            keyframe["audio_latent"] = audio_latent
+            audio_keyframe["audio_latent"] = audio_latent
 
         keyframes = list(positive[0][1].get("minimax_keyframes", []))
-        keyframes.append(keyframe)
+        if "latent" in keyframe or "audio_latent" in keyframe:
+            keyframes.append(keyframe)
+        if audio_keyframe is not keyframe and "audio_latent" in audio_keyframe:
+            keyframes.append(audio_keyframe)
         positive = node_helpers.conditioning_set_values(positive, {"minimax_keyframes": keyframes})
         return io.NodeOutput(positive)
 
