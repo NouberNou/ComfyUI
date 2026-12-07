@@ -415,6 +415,7 @@ class JsonExtractString(io.ComfyNode):
             display_name="Extract Text from JSON",
             category="text",
             search_aliases=["json", "extract json", "parse json", "json value", "read json"],
+            description="Extract a key's value from the first valid JSON object in the text, including Markdown code blocks.",
             inputs=[
                 io.String.Input("json_string", multiline=True),
                 io.String.Input("key", multiline=False),
@@ -426,26 +427,27 @@ class JsonExtractString(io.ComfyNode):
 
     @classmethod
     def execute(cls, json_string, key):
-        try:
-            data = json.loads(json_string)
-            if (isinstance(data, dict) and key in data) or (isinstance(data, list) and key.isdecimal()):
-                if isinstance(data, list) and key.isdecimal():
-                    key = int(key)
+        decoder = json.JSONDecoder()
+        for match in re.finditer(r"[{\[]", json_string):
+            try:
+                data, _ = decoder.raw_decode(json_string, match.start())
+            except json.JSONDecodeError:
+                continue
 
-                value = data[key]
+            if isinstance(data, dict):
+                value = data.get(key)
+            elif key.isdecimal() and int(key) < len(data):
+                value = data[int(key)]
+            else:
+                value = None
 
-                if value is None:
-                    return io.NodeOutput("")
-                
-                if isinstance(value, (dict, list)):
-                    return io.NodeOutput(json.dumps(value))
-                
-                return io.NodeOutput(str(value))
+            if value is None:
+                return io.NodeOutput("")
+            if isinstance(value, (dict, list)):
+                return io.NodeOutput(json.dumps(value))
+            return io.NodeOutput(str(value))
 
-            return io.NodeOutput("")
-
-        except (json.JSONDecodeError, TypeError, IndexError):
-            return io.NodeOutput("")
+        return io.NodeOutput("")
 
 
 def _dump_json(value, indent):

@@ -7,6 +7,7 @@ from tqdm import tqdm
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from comfy_execution.graph import DynamicPrompt
+    from comfy_execution.server_protocol import ExecutionServer
 from protocol import BinaryEventTypes
 from comfy_api import feature_flags
 
@@ -60,6 +61,10 @@ class ProgressHandler(ABC):
 
     def finish_handler(self, node_id: str, state: NodeProgressState, prompt_id: str):
         """Called when a node finishes processing"""
+        pass
+
+    def pending_handler(self, node_id: str, state: NodeProgressState, prompt_id: str):
+        """Called when a started node goes back to waiting for its inputs"""
         pass
 
     def reset(self):
@@ -138,6 +143,13 @@ class CLIProgressHandler(ProgressHandler):
             del self.progress_bars[node_id]
 
     @override
+    def pending_handler(self, node_id: str, state: NodeProgressState, prompt_id: str):
+        # The node will start again once its inputs are ready
+        bar = self.progress_bars.pop(node_id, None)
+        if bar is not None:
+            bar.close()
+
+    @override
     def reset(self):
         # Close all progress bars
         for bar in self.progress_bars.values():
@@ -150,7 +162,7 @@ class WebUIProgressHandler(ProgressHandler):
     Handler that sends progress updates to the WebUI via WebSockets.
     """
 
-    def __init__(self, server_instance):
+    def __init__(self, server_instance: "ExecutionServer"):
         super().__init__("webui")
         self.server_instance = server_instance
 
@@ -233,6 +245,12 @@ class WebUIProgressHandler(ProgressHandler):
         if self.registry:
             self._send_progress_state(prompt_id, self.registry.nodes)
 
+    @override
+    def pending_handler(self, node_id: str, state: NodeProgressState, prompt_id: str):
+        # Send progress state of all nodes (the pending node drops out of it)
+        if self.registry:
+            self._send_progress_state(prompt_id, self.registry.nodes)
+
 class ProgressRegistry:
     """
     Registry that maintains node progress state and notifies registered handlers.
@@ -311,6 +329,25 @@ class ProgressRegistry:
         for handler in self.handlers.values():
             if handler.enabled:
                 handler.finish_handler(node_id, entry, self.prompt_id)
+
+    def pending_progress(self, node_id: str) -> None:
+        """Move a started node back to pending.
+
+        Used when a node started executing but has to wait for inputs it
+        requested lazily. Leaving it as running would report it as active
+        while the nodes it waits on are the ones doing the work.
+        """
+        entry = self.nodes.get(node_id)
+        if entry is None or entry["state"] != NodeState.Running:
+            return
+        entry["state"] = NodeState.Pending
+        entry["value"] = 0.0
+        entry["max"] = 1.0
+
+        # Notify all enabled handlers
+        for handler in self.handlers.values():
+            if handler.enabled:
+                handler.pending_handler(node_id, entry, self.prompt_id)
 
     def reset_handlers(self) -> None:
         """Reset all handlers"""

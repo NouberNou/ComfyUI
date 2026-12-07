@@ -176,3 +176,75 @@ class BFLFluxVideoUpscaleRequest(BaseModel):
     creativity: int = Field(1, description="0 preserves the source precisely, 1 enhances detail.")
     prompt: str | None = Field(None)
     safety_tolerance: int = Field(2, ge=0, le=4)
+
+
+class BFLFluxVideoEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    video: str = Field(..., description="MP4 (URL or base64), at most 15 seconds and 50 MiB.")
+    prompt: str = Field(..., description="Edit instruction, 1 to 4096 characters once trimmed.")
+    safety_tolerance: int = Field(4, ge=0, le=4)
+
+
+class Flux3ImageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(...)
+    images: list[str] | None = Field(None, description="1 to 10 reference images (URL or base64).")
+    aspect_ratio: str = Field("auto")
+    resolution: str = Field("1k")
+    grounding: bool = Field(True, description="Web and image search before generating.")
+    safety_tolerance: int = Field(2, ge=0, le=4)
+
+
+class Flux31ImageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(...)
+    images: list[str] | None = Field(None, description="1 to 10 reference images (URL or base64), 9 with a mask.")
+    mask: str | None = Field(None, description="White areas of image 1 may change, black areas stay.")
+    bounding_boxes: list[dict[str, Any]] | None = Field(
+        None, description="Up to 32 rows; bbox is [top, left, bottom, right] as fractions of the frame."
+    )
+    mode: str = Field(...)
+    aspect_ratio: str = Field(...)
+    resolution: str | None = Field(None)
+    width: int | None = Field(None, description="Exact size; overrides aspect_ratio and resolution.")
+    height: int | None = Field(None)
+    grounding: str = Field(...)
+    safety_tolerance: int = Field(...)
+    output_format: str = Field(...)
+
+
+class Flux3MaxKeyframe(BaseModel):
+    image_url: str = Field(...)
+    frame_index: int = Field(..., description="Frame position in the 24 fps output, at most duration * 24.")
+
+
+class Flux3MaxVideoRequest(BaseModel):
+    prompt: str = Field(...)
+    duration: int = Field(...)
+    resolution: str = Field(...)
+    reasoning_level: str = Field(...)
+    aspect_ratio: str = Field(...)
+    generate_audio: bool = Field(...)
+    seed: int = Field(...)
+    image_url: str | None = Field(None)
+    end_image_url: str | None = Field(None)
+    keyframes: list[Flux3MaxKeyframe] | None = Field(None)
+
+
+class Flux3MaxSubmitResponse(BaseModel):
+    request_id: str = Field(...)
+
+
+class Flux3MaxStatusResponse(BaseModel):
+    status: str | None = Field(None)
+
+
+class Flux3MaxVideo(BaseModel):
+    url: str = Field(...)
+
+
+class Flux3MaxResult(BaseModel):
+    video: Flux3MaxVideo = Field(...)
