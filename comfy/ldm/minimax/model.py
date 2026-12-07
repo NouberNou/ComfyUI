@@ -41,6 +41,18 @@ def time_shift_sigma(sigma, from_shift, to_shift):
     return to_shift * base / (1.0 + (to_shift - 1.0) * base)
 
 
+def _schedule_guide(kf, progress):
+    # scale the guide's noise_aug by its schedule, whose points are spread evenly over the sampling progress
+    points = kf["schedule"]
+    x = progress * (len(points) - 1)
+    i = min(int(x), len(points) - 2)
+    scale = points[0] if len(points) == 1 else points[i] + (points[i + 1] - points[i]) * (x - i)
+    kf = {k: v for k, v in kf.items() if k != "schedule"}
+    if scale != 1.0:
+        kf["noise_aug"] = kf.get("noise_aug", 1.0) * scale
+    return kf
+
+
 def pdd_grid(n, flow_shift):
     # the video PDD head banks are distilled on the uniform base grid under the stream's flow shift
     return [time_shift_sigma(k / n, 1.0, flow_shift) for k in range(n, -1, -1)]
@@ -402,15 +414,17 @@ class PackedLayout:
         for blk in refs or ():
             cursor += _ref_t_span(blk)
 
+        self.guide_rows = {}  # segment start row -> index of the keyframe it came from
         if keyframes:
             # fl2va: keyframe cond rows right after text, sharing the target spatial grid;
             # anchors count from the target timeline origin, FRAME_RESCALE per pixel frame, 1.0 per audio latent frame
-            for kf in keyframes:
+            for i, kf in enumerate(keyframes):
                 cond_t = cursor + FRAME_RESCALE * kf["resolved_frame_index"]
                 video_latent = kf.get("latent")
                 if video_latent is not None:
                     vt = video_latent.shape[2]
                     n = vt * frame_rows
+                    self.guide_rows[row] = i
                     segments.append(("cond", n))
                     pos.append(_video_grid(vt, frame, cond_t))
                     img_pos.append(torch.arange(row, row + n))
@@ -419,6 +433,7 @@ class PackedLayout:
                 audio_latent = kf.get("audio_latent")
                 if audio_latent is not None:
                     rt = audio_latent.shape[-1]
+                    self.guide_rows[row] = i
                     segments.append(("cond_audio", rt * 2))
                     pos.append(_audio_grid(cond_t, rt, *target_audio_w))
                     audio_pos.append(torch.arange(row, row + rt * 2))
@@ -567,10 +582,13 @@ class MiniMaxH3Model(nn.Module):
     def _cond_video_rows(self, payload, device):
         """Concatenated visual condition rows (normalized latents -> patchified), with condition noise augmentation."""
         rows = []
-        aug = payload.get("visual_cond_noise_aug", VISUAL_COND_TIMESTEP)
+        default_aug = payload.get("visual_cond_noise_aug", VISUAL_COND_TIMESTEP)
+        # guides come first in cond_video_latents, each may carry its own noise_aug
+        augs = [kf.get("noise_aug", default_aug) for kf in payload.get("keyframes") or [] if kf.get("latent") is not None]
         seed = int(payload.get("seed", 0))
         # every condition intentionally restarts the same RNG stream
-        for z in payload.get("cond_video_latents", []):
+        for i, z in enumerate(payload.get("cond_video_latents", [])):
+            aug = augs[i] if i < len(augs) else default_aug
             r = patchify_video(z.to(torch.float32), self.patch_size)
             if aug < 1.0:
                 gen = torch.Generator("cpu").manual_seed(seed)
@@ -581,9 +599,11 @@ class MiniMaxH3Model(nn.Module):
 
     def _cond_audio_rows(self, payload, device):
         rows = []
-        aug = payload.get("audio_cond_noise_aug", AUDIO_COND_TIMESTEP)
+        default_aug = payload.get("audio_cond_noise_aug", AUDIO_COND_TIMESTEP)
+        augs = [kf.get("noise_aug", default_aug) for kf in payload.get("keyframes") or [] if kf.get("audio_latent") is not None]
         seed = int(payload.get("seed", 0)) + 1
-        for z in payload.get("cond_audio_latents", []):
+        for i, z in enumerate(payload.get("cond_audio_latents", [])):
+            aug = augs[i] if i < len(augs) else default_aug
             r = pack_audio(z.to(torch.float32))
             if aug < 1.0:
                 gen = torch.Generator("cpu").manual_seed(seed)
@@ -741,6 +761,12 @@ class MiniMaxH3Model(nn.Module):
         sigma_v = (timestep.flatten()[0] / 1000.0).float().clamp(min=1e-6)
         t_v = float(1.0 - sigma_v)
         t_a = float(1.0 - time_shift_sigma(sigma_v, shift_v, shift_a))
+        keyframes = payload.get("keyframes") or []
+        if any("schedule" in kf for kf in keyframes):
+            # sampling progress in the convention of conditioning timestep ranges: 1 - the unshifted sigma
+            progress = float(1.0 - time_shift_sigma(sigma_v, shift_v, 1.0))
+            keyframes = [_schedule_guide(kf, progress) if "schedule" in kf else kf for kf in keyframes]
+            payload = dict(payload, keyframes=keyframes)
 
         # distinct timesteps are known analytically: text/pad follow video, cond rows pin near 1
         vis_aug = float(payload.get("visual_cond_noise_aug", VISUAL_COND_TIMESTEP))
@@ -773,7 +799,14 @@ class MiniMaxH3Model(nn.Module):
                 else:
                     audio_rows_t = rows_t
 
-        unique_t = sorted({t_v, t_a} | {seg_t[k] for _, _, k in layout.segments}
+        # a guide with its own noise_aug runs at that condition timestep
+        def guide_t(a, kind):
+            kf = keyframes[layout.guide_rows[a]] if a in layout.guide_rows else {}
+            if "noise_aug" not in kf:
+                return seg_t[kind]
+            return max(t_a if kind == "cond_audio" else t_v, kf["noise_aug"])
+        seg_ts = [guide_t(a, kind) for a, _, kind in layout.segments]
+        unique_t = sorted({t_v, t_a} | set(seg_ts)
                           | (set(video_rows_t.unique().tolist()) if video_rows_t is not None else set())
                           | (set(audio_rows_t.unique().tolist()) if audio_rows_t is not None else set()))
         t_row = {t: i for i, t in enumerate(unique_t)}
@@ -787,8 +820,8 @@ class MiniMaxH3Model(nn.Module):
 
         text_tags = payload.get("text_token_tags")
         mod_segments = []
-        for a, b, kind in layout.segments:
-            row_base = t_row[seg_t[kind]] * 3
+        for (a, b, kind), t in zip(layout.segments, seg_ts):
+            row_base = t_row[t] * 3
             if kind == "text" and text_tags is not None:
                 mod_segments.extend(_tag_runs(a, b, row_base, text_tags))
             elif kind == "video" and video_rows_t is not None:
