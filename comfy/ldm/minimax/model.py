@@ -43,12 +43,10 @@ def time_shift_sigma(sigma, from_shift, to_shift):
     return to_shift * base / (1.0 + (to_shift - 1.0) * base)
 
 
-def _schedule_guide(kf, progress):
-    # scale the guide's noise_aug by its schedule, whose points are spread evenly over the sampling progress
+def _schedule_guide(kf, step):
+    # scale the guide's noise_aug by its schedule's point for this step; a shorter schedule holds its last point
     points = kf["schedule"]
-    x = progress * (len(points) - 1)
-    i = min(int(x), len(points) - 2)
-    scale = points[0] if len(points) == 1 else points[i] + (points[i + 1] - points[i]) * (x - i)
+    scale = points[min(step, len(points) - 1)]
     kf = {k: v for k, v in kf.items() if k != "schedule"}
     if scale != 1.0:
         kf["noise_aug"] = kf.get("noise_aug", 1.0) * scale
@@ -770,9 +768,9 @@ class MiniMaxH3Model(nn.Module):
         t_a = float(1.0 - time_shift_sigma(sigma_v, shift_v, shift_a))
         keyframes = payload.get("keyframes") or []
         if any("schedule" in kf for kf in keyframes):
-            # sampling progress in the convention of conditioning timestep ranges: 1 - the unshifted sigma
-            progress = float(1.0 - time_shift_sigma(sigma_v, shift_v, 1.0))
-            keyframes = [_schedule_guide(kf, progress) if "schedule" in kf else kf for kf in keyframes]
+            # schedules have one point per step of the sampler's sigmas
+            step = int((transformer_options["sample_sigmas"] - sigma_v).abs().argmin())
+            keyframes = [_schedule_guide(kf, step) if "schedule" in kf else kf for kf in keyframes]
             payload = dict(payload, keyframes=keyframes)
 
         # distinct timesteps are known analytically: text/pad follow video, cond rows pin near 1
