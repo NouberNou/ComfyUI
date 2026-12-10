@@ -27,7 +27,6 @@ import node_helpers
 from comfy.ldm.minimax.model import FRAME_PER_TOKEN, FRAME_RESCALE
 from comfy.ldm.minimax.vae import IMAGENET_MEAN
 from comfy_api.latest import ComfyExtension, io
-from comfy_api.input import CurveInput
 from comfy_extras.nodes_model_merging import ModelMergeBlocks
 
 CANVAS_MULTIPLE = 32
@@ -203,8 +202,8 @@ class MiniMaxH3AddGuide(io.ComfyNode):
                              tooltip="Frame index to anchor the image or the clip's first frame at. Negative values are counted from the end of the video."),
                 io.Float.Input("noise_aug", default=1.0, min=0.0, max=1.0, step=0.01,
                                tooltip="How clean this guide is: 1.0 keeps the default, lower values mix in noise so the model treats it as a looser hint instead of frames to copy, 0 is pure noise."),
-                io.Curve.Input("noise_aug_schedule", default=[(0.0, 1.0), (1.0, 1.0)], advanced=True,
-                               tooltip="Scales noise_aug over sampling: x is the sampling progress from start to end, y = 1 keeps noise_aug and y = 0 is pure noise. Drawing it down late holds the guide early, then releases it."),
+                io.Sigmas.Input("noise_aug_schedule", optional=True,
+                                tooltip="Scales noise_aug per step: point i applies at step i, and a shorter schedule holds its last point. 1 keeps noise_aug, 0 is pure noise. A scheduler's sigmas release the guide along that schedule, ending early if it has fewer steps; ManualSigmas such as 1, 1, 1, 0.5, 0 holds it, then releases it."),
                 io.Boolean.Input("noise_aug_audio", default=True, advanced=True,
                                  tooltip="Apply noise_aug and its schedule to the guide's audio too. Off keeps the audio guide clean."),
             ],
@@ -245,9 +244,7 @@ class MiniMaxH3AddGuide(io.ComfyNode):
         if noise_aug < 1.0:
             keyframe["noise_aug"] = noise_aug
         if noise_aug_schedule is not None:
-            schedule = CurveInput.from_raw(noise_aug_schedule).to_lut()
-            if (schedule != 1.0).any():
-                keyframe["schedule"] = schedule.tolist()
+            keyframe["schedule"] = noise_aug_schedule.tolist()
         # a clean audio guide is its own keyframe at the same frame
         audio_keyframe = keyframe if noise_aug_audio else {"resolved_frame_index": resolved_frame_index}
         if image is not None:

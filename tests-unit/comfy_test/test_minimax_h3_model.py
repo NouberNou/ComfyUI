@@ -142,11 +142,10 @@ def test_guide_noise_aug_only_noises_its_own_guide():
     assert layout.guide_rows == dict(zip(cond_starts, [0, 0, 1]))
 
 
-def test_guide_schedule_scales_noise_aug_over_progress():
+def test_guide_schedule_scales_noise_aug_per_step():
     kf = {"resolved_frame_index": 0, "noise_aug": 0.8, "schedule": [1.0, 1.0, 0.5, 0.0]}
-    assert _schedule_guide(kf, 0.2) == {"resolved_frame_index": 0, "noise_aug": 0.8}
-    assert _schedule_guide(kf, 0.5)["noise_aug"] == pytest.approx(0.6)
-    assert _schedule_guide(kf, 1.0)["noise_aug"] == 0.0
-    assert _schedule_guide({"resolved_frame_index": 0, "schedule": [1.0, 0.0]}, 0.0) == {"resolved_frame_index": 0}
-    assert _schedule_guide({"resolved_frame_index": 0, "schedule": [0.5]}, 0.3)["noise_aug"] == 0.5
+    assert _schedule_guide(kf, 1) == {"resolved_frame_index": 0, "noise_aug": 0.8}
+    assert _schedule_guide(kf, 2)["noise_aug"] == pytest.approx(0.4)
+    assert _schedule_guide(kf, 9)["noise_aug"] == 0.0  # a shorter schedule holds its last point
+    assert _schedule_guide({"resolved_frame_index": 0, "schedule": [1.0, 0.0]}, 0) == {"resolved_frame_index": 0}
     assert "schedule" in kf
