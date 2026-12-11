@@ -142,6 +142,18 @@ def test_guide_noise_aug_only_noises_its_own_guide():
     assert layout.guide_rows == dict(zip(cond_starts, [0, 0, 1]))
 
 
+def test_guide_on_odd_latent_matches_padded_target_grid():
+    model = MiniMaxH3Model.__new__(MiniMaxH3Model)
+    nn.Module.__init__(model)
+    model.patch_size = (1, 2, 2)
+    guide = torch.randn(1, 2, 2, 5, 7)
+    kf = {"resolved_frame_index": 0, "latent": guide}
+    rows = model._cond_video_rows({"keyframes": [kf], "cond_video_latents": [guide]}, "cpu")
+    # the forward pads the target to 6x8 before building the layout
+    layout = PackedLayout(4, 7, 6, 8, 9, keyframes=[kf])
+    assert [b - a for a, b, kind in layout.segments if kind == "cond"] == [rows.shape[0]]
+
+
 def test_guide_schedule_scales_noise_aug_per_step():
     kf = {"resolved_frame_index": 0, "noise_aug": 0.8, "schedule": [1.0, 1.0, 0.5, 0.0]}
     assert _schedule_guide(kf, 1) == {"resolved_frame_index": 0, "noise_aug": 0.8}
