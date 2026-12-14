@@ -437,10 +437,14 @@ def _is_intermediate_output(dynprompt, node_id):
     return getattr(class_def, 'HAS_INTERMEDIATE_OUTPUT', False)
 
 
-def _should_force_output_rerun(class_def) -> bool:
-    """With --force-output-rerun, an output node re-executes on a cache hit so it
-    writes its files again; its inputs still come from the cache. API nodes keep
-    normal caching because re-running one repeats a paid external call."""
+def _should_force_rerun(node, class_def) -> bool:
+    """A loop start re-executes on a cache hit so its body expands again for the
+    End Loop that needs it. With --force-output-rerun, an output node re-executes
+    on a cache hit so it writes its files again; its inputs still come from the
+    cache. API nodes keep normal caching because re-running one repeats a paid
+    external call."""
+    if "_loop_body" in node:
+        return True
     if not args.force_output_rerun:
         return False
     if not getattr(class_def, "OUTPUT_NODE", False):
@@ -465,8 +469,8 @@ async def execute(server: "ExecutionServer", dynprompt, caches, current_item, ex
     class_type = dynprompt.get_node(unique_id)['class_type']
     class_def = nodes.NODE_CLASS_MAPPINGS[class_type]
     cached = await caches.outputs.get(unique_id)
-    # A forced output node runs once per prompt; after that its fresh result is reused.
-    if cached is not None and (unique_id in executed or not _should_force_output_rerun(class_def)):
+    # A forced node runs once per prompt; after that its fresh result is reused.
+    if cached is not None and (unique_id in executed or not _should_force_rerun(dynprompt.get_node(unique_id), class_def)):
         emit_cached_output(server, unique_id, _node_meta(dynprompt, unique_id), cached, prompt_id, ui_outputs, asset_manager)
         get_progress_state().finish_progress(unique_id)
         execution_list.cache_update(unique_id, cached)
@@ -858,13 +862,13 @@ class PromptExecutor:
                 def force_rerun(node_id):
                     if node_id in executed:
                         return False
-                    class_type = dynamic_prompt.get_node(node_id)["class_type"]
-                    return _should_force_output_rerun(nodes.NODE_CLASS_MAPPINGS[class_type])
+                    node = dynamic_prompt.get_node(node_id)
+                    return _should_force_rerun(node, nodes.NODE_CLASS_MAPPINGS[node["class_type"]])
 
-                # A forced output node counts as uncached while planning, so a node
+                # A forced node counts as uncached while planning, so a node
                 # that consumes its result waits for it to run again.
                 execution_list = ExecutionList(dynamic_prompt, self.caches.outputs, run.model_tracker.add,
-                                               force_rerun=force_rerun if args.force_output_rerun else None)
+                                               force_rerun=force_rerun)
                 current_outputs = self.caches.outputs.all_node_ids()
                 for node_id in list(execute_outputs):
                     execution_list.add_node(node_id)

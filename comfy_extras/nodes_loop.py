@@ -234,7 +234,9 @@ class StartLoop(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, cache_iterations=False, **kwargs):
-        return float("NaN")
+        # The executor always reruns Start Loop to expand its body; NaN also makes
+        # End Loop and everything after it rerun when iterations are not cached.
+        return None if _cache_enabled(cache_iterations) else float("NaN")
 
 
 class LoopIteration(io.ComfyNode):

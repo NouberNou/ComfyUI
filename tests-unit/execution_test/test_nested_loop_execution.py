@@ -664,8 +664,8 @@ def test_iteration_cache_policy_and_end_cache(cache_iterations, expected_calls):
         ("Iteration 0 / 2", "loop"),
         ("Iteration 1 / 2", "loop"),
         ("Iteration 2 / 2", "loop"),
-    ] * 2
-    assert Progress.body_call_counts == [0, 1, 2] + ([2, 2, 2] if cache_iterations else [2, 3, 4])
+    ] * (1 if cache_iterations else 2)
+    assert Progress.body_call_counts == [0, 1, 2] + ([] if cache_iterations else [2, 3, 4])
     assert prompt["close"]["inputs"]["output_value"] == ["increment", 0]
     assert second_prompt["close"]["inputs"]["output_value"] == ["increment", 0]
 
@@ -702,6 +702,47 @@ def test_iteration_cache_still_expands_when_only_termination_is_requested():
     assert run.success
     assert Increment.calls == [1, 2]
     assert CapturePassthrough.values == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("cache_iterations", "switch", "expected_calls"),
+    [(False, False, [1, 2, 3]), (True, False, []), (True, True, [1, 2, 3])],
+)
+def test_iteration_cache_keeps_nodes_after_loop_cached(cache_iterations, switch, expected_calls):
+    Increment.calls = []
+    Capture.values = []
+
+    def build(switch):
+        return {
+            "loop": {
+                "class_type": "StartLoop",
+                "inputs": {
+                    "mode": "simple",
+                    "mode.num_iterations": 2,
+                    "cache_iterations": cache_iterations,
+                },
+            },
+            "switch": {
+                "class_type": "TestLazySwitch",
+                "inputs": {"switch": switch, "on_false": ["loop", 0], "on_true": ["loop", 0]},
+            },
+            "increment": {"class_type": "TestIncrement", "inputs": {"value": ["switch", 0]}},
+            "close": {
+                "class_type": "EndLoop",
+                "inputs": {"output_value": ["increment", 0], "accumulate": False},
+            },
+            "after": {"class_type": "TestIncrement", "inputs": {"value": ["close", 0]}},
+            "capture": {"class_type": "TestCapture", "inputs": {"value": ["after", 0]}},
+        }
+
+    executor = PromptExecutor(Server(), cache_type=False, cache_args={"ram": 0, "ram_inactive": 0})
+    assert executor.execute(build(False), "after-loop-first", execute_outputs=["capture"]).success
+    assert Increment.calls == [1, 2, 3]
+    Increment.calls = []
+    assert executor.execute(build(switch), "after-loop-second", execute_outputs=["capture"]).success
+
+    assert Increment.calls == expected_calls
+    assert Capture.values == ([3, 3] if expected_calls else [3])
 
 
 def test_single_loop_concatenates_list_outputs():
